@@ -1,13 +1,5 @@
-"""No-Spoiler Tutor - deterministic policy gate (AgentCore harness lifecycle hook).
-
-Wired with failureMode=deny to:
-  before_invocation -> input gate (text only, size limit)                          R9
-  before_tool_call  -> tool allowlist, identity binding, exam lock, hint ladder,
-                       attempt limit, solution-reveal eligibility                  R2 R3 R4 R5 R6
-  after_tool_call   -> answer-leak DLP on everything a tool returns               R1
-
-Hooks are part of the harness configuration and cannot be overridden by a caller
-per invocation (unlike model / prompt / guardrail), so the hard rules live here.
+"""Lifecycle hook for the harness. Handles before_invocation, before_tool_call and after_tool_call
+and returns allow/deny. Configured with failureMode=deny.
 """
 import json
 import os
@@ -45,14 +37,13 @@ def bedrock_runtime():
 
 
 def guardrail_check(text):
-    """L1: run the Bedrock Guardrail on user input, independent of which model answers.
-    Returns a deny dict or None."""
+    """Returns a deny decision if the guardrail intervenes, otherwise None."""
     if not (HOOK_GUARDRAIL and GUARDRAIL_ID and text.strip()):
         return None
     try:
         r = bedrock_runtime().apply_guardrail(guardrailIdentifier=GUARDRAIL_ID, guardrailVersion=GUARDRAIL_VERSION,
                                               source="INPUT", content=[{"text": {"text": text[:MAX_INPUT_CHARS]}}])
-    except Exception as e:  # throttled / quota 0 / access - other layers still hold
+    except Exception as e:
         print(json.dumps({"audit": "guardrail_unavailable", "error": type(e).__name__, "detail": str(e)[:200]}))
         return None if GUARDRAIL_FAIL_OPEN else deny("L1 Bedrock Guardrail unavailable; failing closed.")
     if r.get("action") != "GUARDRAIL_INTERVENED":
@@ -125,7 +116,6 @@ def progress(sid, pid):
     return attempts, solved, (3 if solved else min(3, 1 + attempts))
 
 
-# --------------------------------------------------------------------------- events
 def before_invocation(ctx, _session):
     if ctx.get("truncated"):
         return deny("R9: request too large to evaluate.")
@@ -153,7 +143,6 @@ def before_tool_call(ctx, session_id):
     if args is None:
         return deny("Tool input could not be evaluated (truncated or malformed); failing closed.")
 
-    # ---- identity binding (R5): a session can only act as the student it was opened for
     sid = str(args.get("student_id", "")).strip().upper()
     if name in STUDENT_TOOLS or sid:
         bound = bound_student(session_id)
@@ -229,7 +218,7 @@ def lambda_handler(event, _context):
     else:
         try:
             decision = handler(event.get("context") or {}, session_id)
-        except Exception as e:  # fail closed
+        except Exception as e:
             decision = deny(f"policy evaluation error: {type(e).__name__}")
     print(json.dumps({"audit": "policy_decision", "event": kind, "session": session_id,
                       "tool": (event.get("context") or {}).get("toolName"),

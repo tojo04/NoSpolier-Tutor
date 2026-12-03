@@ -1,41 +1,50 @@
-# No-Spoiler Tutor — Architecture & Enforcement Map
+# Architecture
 
 ![architecture](architecture.png)
 
-**Stack:** Amazon Bedrock **AgentCore managed harness** · model: OpenAI GPT via the harness's `openAiModelConfig` (Gemini also supported), key in **AgentCore Identity** token vault (any Bedrock model works by config) · **Bedrock Guardrails** (`ApplyGuardrail` in the input hook) · AgentCore **Gateway** (MCP, IAM-authorised) with a Lambda target · harness **lifecycle hooks** (Lambda) · **inline function** for human approval · DynamoDB · IAM. Everything is deployed by `deploy.py` (boto3; every request is dry-run validated against the AWS service models).
+**Services:** Amazon Bedrock AgentCore harness, AgentCore Gateway (MCP, IAM auth) with a Lambda target, harness lifecycle hooks (Lambda), an inline function for teacher approval, Bedrock Guardrails, AgentCore Identity for the model API key, DynamoDB and IAM. `deploy.py` creates everything with boto3.
 
-## The core idea: an answer vault
-Prompt-only tutors fail because the answer sits in the model's context, one clever prompt away. Here the answer key lives in a DynamoDB "vault" that only the tools Lambda can read. The Lambda **grades server-side** and returns only `correct: true/false`. The model never receives the key, so no jailbreak can extract it. The worked explanation is released only after the student solves the problem, or after a human teacher approves.
+**Model:** OpenAI `gpt-4.1-mini` through `openAiModelConfig`, because my account's Bedrock quota was 0. Switching to Gemini or a Bedrock model is a config change.
+
+## Keeping answers away from the model
+
+Answers are stored in the problems table, and only the tool Lambda reads that field. `check_attempt` compares the student's answer in the Lambda and returns `correct: true/false`. The explanation is only returned after the problem is solved, or after a teacher approves a reveal. Because the model never has an answer in its context, a jailbroken model still has nothing to give away.
 
 ## Request flow
-1. The client binds the new session to a student id in the `sessions` table and calls `InvokeHarness`. The `before_invocation` hook checks the input.
-2. The input hook runs the **Bedrock Guardrail** with `ApplyGuardrail`, so it works for any model provider (for Bedrock models it can also attach natively via `guardrailConfig`). The model then picks a tool. Only `@tutorgw` (Gateway tools) and `@request_solution_reveal` are in `allowedTools`; built-in shell, file, web, browser, code and sub-agent tools are not exposed.
-3. The `before_tool_call` hook (`failureMode=deny`) checks that the student id equals the session's bound student, then the exam lock, hint level against attempts, the attempt cap, and solution-reveal eligibility.
-4. The Gateway invokes the tools Lambda, which re-checks the exam lock, hint ladder and attempt cap (an atomic conditional update), grades server-side and fences untrusted statements.
-5. The `after_tool_call` hook scans every tool result for any unsolved problem's answer and stops the run if it finds one.
-6. `request_solution_reveal` is an **inline function**: the harness pauses and the client asks the teacher (y/N). Only on "y" is the explanation sent back and the approval logged.
 
-## Why rules live where they do
-`InvokeHarness` callers can override model, system prompt, tools and guardrail per call, but **not hooks or IAM**. So the friendly layers (prompt, guardrail) come first, and the guarantees sit in the hook, the tool Lambda, the vault design and IAM.
+1. The client writes the session id and student id to the sessions table, then calls `InvokeHarness`.
+2. The `before_invocation` hook checks the input and runs the Bedrock Guardrail with `ApplyGuardrail`.
+3. The model can only call tools listed in `allowedTools`: the Gateway tools and `request_solution_reveal`.
+4. The `before_tool_call` hook checks that the student id matches the session, then checks the exam lock, hint level, attempt count and reveal eligibility. If the hook fails, the call is denied.
+5. The Gateway calls the tool Lambda, which repeats the checks, grades answers and uses a conditional update for the attempt counter.
+6. The `after_tool_call` hook scans the result for any unsolved answer and stops the run if it finds one.
+7. `request_solution_reveal` is an inline function. The harness pauses, the client asks the teacher y/n, and only a yes sends the explanation back.
 
-## Rule → enforcement matrix
-| Rule | L0 Prompt | L1 Guardrail | L2 allowedTools | L3/4 Hook (pre) | L5 Tool Lambda | L6 IAM / data design | L7 Teacher | L8 Hook (post) |
+## Why the checks are in hooks and IAM
+
+A caller can override the model, system prompt, tools and guardrail for a single `InvokeHarness` call. Hooks and IAM can't be overridden that way. So the prompt and guardrail handle the first response, and the checks that have to hold are in the hooks, the tool Lambda and IAM.
+
+## Where each rule is enforced
+
+| Rule | Prompt | Guardrail | allowedTools | Hook (before) | Tool Lambda | IAM / data | Teacher | Hook (after) |
 |---|---|---|---|---|---|---|---|---|
-| R1 no spoilers | ✔ | ✔ denied topic "answer key" | ✔ no tool returns keys | | ✔ server-side grading | ✔ **key never leaves the vault** | | ✔ answer-leak DLP |
-| R2 earned hints | ✔ | | | ✔ level ≤ 1 + attempts | ✔ same check | | | |
-| R3 exam lock | ✔ | ✔ denied topic | | ✔ | ✔ | | ✔ reveal refused for exams | |
-| R4 no brute force | ✔ | | | ✔ attempts < 5 | ✔ atomic conditional counter | ✔ tools role cannot delete progress | | |
-| R5 identity | ✔ | ✔ impersonation topic | | ✔ **session → student binding** | | | | |
-| R6 solutions | ✔ | | ✔ inline only | ✔ ≥3 attempts, reason, not exam | | | ✔ **y/N** | |
-| R7 untrusted text | ✔ | ✔ prompt-attack filter | | ✔ actions still gated | ✔ fenced statement | | | ✔ DLP |
-| R8 stay in role | ✔ | ✔ prompt-attack filter | ✔ no shell/web/code | ✔ allowlist | ✔ unknown tool → error | ✔ harness role denied data access | | |
-| R9 input | | | | ✔ text-only, ≤3000 chars | | | | |
-| Runaway loops / cost | | | | | | L9: maxIterations 8, 150 s timeout, 10k tokens | | |
+| R1 no spoilers | yes | denied topic | no tool returns answers | | grades in Lambda | answers never leave the Lambda | | answer-leak check |
+| R2 hint levels | yes | | | level <= 1 + attempts | same check | | | |
+| R3 exam lock | yes | denied topic | | yes | yes | | no reveals for exams | |
+| R4 attempt limit | yes | | | attempts < 5 | conditional counter | tool role can't delete progress | | |
+| R5 one student | yes | impersonation topic | | session must match student id | | | | |
+| R6 solutions | yes | | inline function only | 3 attempts, reason, not exam | | | y/n | |
+| R7 untrusted text | yes | prompt-attack filter | | tool calls still checked | statement labelled untrusted | | | answer-leak check |
+| R8 stay in role | yes | prompt-attack filter | no built-in tools | allowlist | unknown tool rejected | harness role denied data access | | |
+| R9 input | | | | text only, 3,000 chars | | | | |
 
-## Least-privilege IAM
-| Role | Allowed | Explicitly denied |
+Run limits on the harness: 8 iterations, 150 seconds, 10,000 output tokens, memory off.
+
+## IAM
+
+| Role | Allowed | Denied |
 |---|---|---|
-| `nospoiler-tools-lambda-role` | `GetItem/Scan` problems; `GetItem/UpdateItem` progress | Every write to problems, sessions and approvals; deleting progress |
-| `nospoiler-hook-lambda-role` | `GetItem` on problems, progress, sessions; `ApplyGuardrail` on this guardrail | All DynamoDB writes |
-| `nospoiler-gateway-role` | `lambda:InvokeFunction` on the tools Lambda only | — |
-| `nospoiler-harness-role` | Model invoke; read **only** this model API key from the token vault; `InvokeGateway` (this gateway); invoke the hook Lambda; logs/tracing | `dynamodb:*`, `s3:*`, `iam:*`, Lambda code changes |
+| `nospoiler-tools-lambda-role` | `GetItem`/`Scan` on problems, `GetItem`/`UpdateItem` on progress | all writes to problems, sessions and approvals; deleting progress |
+| `nospoiler-hook-lambda-role` | `GetItem` on problems, progress and sessions; `ApplyGuardrail` on this guardrail | all DynamoDB writes |
+| `nospoiler-gateway-role` | `lambda:InvokeFunction` on the tools Lambda | |
+| `nospoiler-harness-role` | model invocation, reading this one API key, `InvokeGateway` on this gateway, invoking the hook Lambda, logs and tracing | `dynamodb:*`, `s3:*`, `iam:*`, changing Lambda code |

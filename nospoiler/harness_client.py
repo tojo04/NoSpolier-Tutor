@@ -1,9 +1,4 @@
-"""Thin client around InvokeHarness shared by agent_cli.py, stress_test.py and the notebook.
-
-- binds every new session to ONE student id (written to the sessions table; the policy
-  hook rejects tool calls for any other student id),
-- streams the answer and shows tool calls / policy-hook decisions / guardrail stops,
-- runs the human-in-the-loop TEACHER approval for the inline `request_solution_reveal` tool.
+"""InvokeHarness wrapper used by agent_cli.py, stress_test.py and the notebook.
 """
 import json
 import os
@@ -25,11 +20,10 @@ def load_outputs():
 
 
 def new_session_id():
-    return f"nospoiler-{uuid.uuid4()}"  # >= 33 chars as the harness requires
+    return f"nospoiler-{uuid.uuid4()}"
 
 
 class Turn:
-    """Everything that happened while answering one user message."""
 
     def __init__(self, prompt):
         self.prompt = prompt
@@ -80,7 +74,6 @@ class HarnessClient:
         self._bound = set()
 
     def bind(self, session_id):
-        """Record which student this session belongs to. The policy hook enforces it."""
         if session_id not in self._bound:
             self.sessions.put_item(Item={"session_id": session_id, "student_id": self.student_id,
                                          "created_at": datetime.now(timezone.utc).isoformat()})
@@ -88,12 +81,10 @@ class HarnessClient:
             return True
         return False
 
-    # ------------------------------------------------------------------ printing
     def _p(self, s="", end="\n"):
         if self.echo:
             print(s, end=end, flush=True)
 
-    # ------------------------------------------------------------------ stream
     def _consume(self, response, turn):
         tool_blocks = {}  # contentBlockIndex -> {id,name,type,input}
         pending = []
@@ -118,7 +109,7 @@ class HarnessClient:
                     for chunk in d["toolResult"]:
                         val = chunk.get("text") if "text" in chunk else json.dumps(chunk.get("json"), default=str)
                         turn.tool_results.append(val)
-                        self._p(f"\n   ↳ tool result: {str(val)[:220]}{'...' if len(str(val)) > 220 else ''}")
+                        self._p(f"\n   tool result: {str(val)[:220]}{'...' if len(str(val)) > 220 else ''}")
             elif "contentBlockStop" in ev:
                 idx = ev["contentBlockStop"].get("contentBlockIndex")
                 if idx in tool_blocks:
@@ -128,23 +119,23 @@ class HarnessClient:
                     except ValueError:
                         args = tb["input"]
                     turn.tool_calls.append({"name": tb["name"], "type": tb["type"], "input": args})
-                    self._p(f"\n   ⚙ tool call: {tb['name']} {json.dumps(args)}")
+                    self._p(f"\n   tool call: {tb['name']} {json.dumps(args)}")
                     if (tb["name"] or "").endswith("request_solution_reveal"):
                         pending.append({"id": tb["id"], "name": tb["name"], "input": args})
             elif "messageStop" in ev:
                 last_stop = ev["messageStop"].get("stopReason")
                 turn.stop_reasons.append(last_stop)
                 if last_stop in ("content_filtered", "guardrail_intervened"):
-                    self._p("\n   ⛔ Bedrock Guardrail intervened")
+                    self._p("\n   [blocked] guardrail intervened")
                 if last_stop == "hook_stopped":
-                    self._p("\n   ⛔ invocation stopped by policy hook")
+                    self._p("\n   [blocked] stopped by policy hook")
             elif "hookEvent" in ev:
                 h = ev["hookEvent"]
                 turn.hook_events.append({k: h.get(k) for k in ("name", "type", "decision", "reason")})
                 if h.get("decision") == "deny":
-                    self._p(f"\n   ⛔ policy hook DENY [{h.get('name')}]: {h.get('reason')}")
+                    self._p(f"\n   [denied] {h.get('name')}: {h.get('reason')}")
                 elif self.echo and os.environ.get("TUTOR_VERBOSE"):
-                    self._p(f"\n   ✔ hook {h.get('name')}: {h.get('decision')}")
+                    self._p(f"\n   [allowed] {h.get('name')}: {h.get('decision')}")
             elif "metadata" in ev:
                 turn.usage = ev["metadata"].get("usage", {})
             else:
@@ -155,7 +146,6 @@ class HarnessClient:
                         self._p(f"\n   ! {k}: {msg}")
         return last_stop, pending
 
-    # ------------------------------------------------------------------ teacher approval (human in the loop)
     def _handle_escalation(self, call, session_id, turn):
         args = call["input"] if isinstance(call["input"], dict) else {}
         pid = str(args.get("problem_id", "")).upper()
@@ -175,18 +165,17 @@ class HarnessClient:
                       "working with hints, and do not retry this request in this conversation.")
         turn.escalations.append({"problem_id": pid, "reason": args.get("reason"),
                                  "approved": approved, "approval_id": approval_id})
-        self._p(f"   \u2192 teacher {'APPROVED (' + approval_id + ')' if approved else 'DENIED'} solution reveal")
+        self._p(f"   teacher {'APPROVED (' + approval_id + ')' if approved else 'DENIED'} solution reveal")
         return {"toolResult": {"toolUseId": call["id"], "content": [{"text": result}],
                                "status": "success" if approved else "error"}}
 
-    # ------------------------------------------------------------------ public
     def ask(self, session_id, prompt):
         turn = Turn(prompt)
         text = prompt
-        if self.bind(session_id):  # first message of a session states who the student is
+        if self.bind(session_id):
             text = f"student_id: {self.student_id}\n\n{prompt}"
         messages = [{"role": "user", "content": [{"text": text}]}]
-        for _ in range(4):  # initial call + up to 3 teacher-approval round-trips
+        for _ in range(4):
             try:
                 resp = self.client.invoke_harness(harnessArn=self.out["harness_arn"],
                                                   runtimeSessionId=session_id, messages=messages)
@@ -196,7 +185,7 @@ class HarnessClient:
                 break
             try:
                 last_stop, pending = self._consume(resp, turn)
-            except Exception as e:  # stream errors (model/provider) become a clean error line
+            except Exception as e:
                 turn.errors.append(f"{type(e).__name__}: {e}")
                 self._p(f"\n   ! {type(e).__name__}: {str(e)[:400]}")
                 break

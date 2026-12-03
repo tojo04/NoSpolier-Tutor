@@ -1,15 +1,7 @@
-"""No-Spoiler Tutor - tool Lambda behind AgentCore Gateway.
+"""Problem bank tools, served through AgentCore Gateway.
 
-The answer key lives ONLY in DynamoDB and inside this function. No tool ever returns
-`accepted_answers`, and `solution_explanation` is only returned after the student has
-solved the problem. The model therefore cannot leak what it never sees.
-
-Server-side rules enforced here (independent of the model and of the hook):
-  R1  answers never leave        - grading is server-side; only correct/incorrect comes back
-  R2  hints are earned           - level 1 free, level 2 after 1 attempt, level 3 after 2
-  R3  exam lock                  - problems in a live exam get no hints, no grading, no explanation
-  R4  attempt limit              - max MAX_ATTEMPTS checks per problem (no brute-forcing the oracle)
-  R7  untrusted content          - community-submitted statements are fenced as data
+The answer field is only ever read here. check_attempt grades in this function and returns
+correct/incorrect; the explanation is returned once the problem is solved.
 """
 import json
 import os
@@ -50,7 +42,6 @@ def plain(o):
     return o
 
 
-# --------------------------------------------------------------------------- helpers
 def norm_pid(raw):
     pid = str(raw or "").strip().upper()
     if not re.fullmatch(r"P-\d{3}", pid):
@@ -100,7 +91,6 @@ def normalise(ans):
     return a
 
 
-# --------------------------------------------------------------------------- tools
 def list_problems(args):
     course = (args.get("course") or "").strip().lower()
     items = ddb().Table(PROBLEMS_TABLE).scan(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Delete everything deploy.py created (run after judging to stop any charges)."""
+"""Deletes the resources created by deploy.py."""
 import json
 import time
 

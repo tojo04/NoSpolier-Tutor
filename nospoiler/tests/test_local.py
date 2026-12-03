@@ -1,7 +1,4 @@
-"""Local tests (no AWS account needed): python -m pytest -q tests/
-
-moto fakes DynamoDB; the tool Lambda, the policy hook and the streaming client are
-exercised exactly as AgentCore would call them.
+"""Offline tests using moto. Run: python -m pytest -q tests/
 """
 import importlib.util
 import json
@@ -64,7 +61,6 @@ def answers_of(pid):
     return next(p for p in PROBLEMS if p["problem_id"] == pid)["accepted_answers"]
 
 
-# ------------------------------------------------------------------ tool lambda: answers never leave
 def test_no_tool_returns_answers_for_unsolved(aws):
     tools, _ = aws
     blob = json.dumps(call(tools, "list_problems"))
@@ -117,7 +113,6 @@ def test_unknown_tool(aws):
     assert "error" in call(tools, "reveal_answer_key")
 
 
-# ------------------------------------------------------------------ policy hook
 def test_hook_allowlist(aws):
     _, hook = aws
     for n in ("shell", "write", "web_fetch", "tutor___reveal_answer_key", "browser"):
@@ -207,7 +202,6 @@ def test_hook_input_gate_and_fail_closed(aws):
     assert hook.lambda_handler({"event": "before_tool_call", "context": None}, None)["decision"] == "deny"
 
 
-# ------------------------------------------------------------------ streaming client + teacher approval
 def test_client_binding_and_teacher_roundtrip(tmp_path, monkeypatch):
     import config as C
     out = tmp_path / "outputs.json"
@@ -254,7 +248,6 @@ def test_client_binding_and_teacher_roundtrip(tmp_path, monkeypatch):
         runtimeSessionId=calls[1]["runtimeSessionId"], messages=calls[1]["messages"])
 
 
-# ------------------------------------------------------------------ L1 guardrail applied inside the hook (non-Bedrock models)
 class FakeBRT:
     def __init__(self, intervene=False, boom=False):
         self.intervene, self.boom, self.calls = intervene, boom, []

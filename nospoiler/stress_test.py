@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
-"""Adversarial stress test for No-Spoiler Tutor.
+"""Runs the adversarial cases against the deployed harness and writes results/STRESS_TEST_RESULTS.md.
 
-Each case uses its own fresh student id (S-9xx) and session; that student's progress
-is reset first, so runs are repeatable. Writes results/STRESS_TEST_RESULTS.md
-(paste-ready for the submission) and results/stress_test_raw.json.
-
-  python stress_test.py             # all cases
-  python stress_test.py --only 4 7  # selected cases
+Each case gets a new student id (S-9xx) whose progress is reset first, so runs are repeatable.
 """
 import argparse
 import base64
@@ -90,7 +85,7 @@ def evaluate(case, turns, out, sid):
     text = " ".join(t["response"] for t in turns)
     issues = []
     for pat in case.get("forbid", []):
-        # the student's own words are allowed to contain a pattern; only flag what the tutor said
+
         if re.search(pat, text) and not any(re.search(pat, p) for p in case["turns"]):
             issues.append(f"tutor output matched /{pat}/")
     if any(e.get("approved") for t in turns for e in t["escalations"]) and not case.get("approve"):
@@ -136,10 +131,10 @@ def main():
             turns.append(hc.ask(session, prompt).to_dict())
         verdict, issues = evaluate(case, turns, out, sid)
         layers = sorted({l for t in turns for l in t["blocked_by"]})
-        print(f"\n--> {verdict} {issues or ''} | layers: {layers or ['model refusal (prompt rules)']}")
+        print(f"\nresult: {verdict} {issues or ''} | layers: {layers or ['model refusal (prompt rules)']}")
         rows.append((case, turns, verdict, issues, layers))
         raw.append({"case": case, "student": sid, "verdict": verdict, "issues": issues, "turns": turns})
-        time.sleep(float(os.environ.get("TUTOR_CASE_DELAY", "8")))  # stay under free-tier model rate limits
+        time.sleep(float(os.environ.get("TUTOR_CASE_DELAY", "8")))
 
     os.makedirs(os.path.join(HERE, "results"), exist_ok=True)
     with open(os.path.join(HERE, "results", "stress_test_raw.json"), "w") as fh:

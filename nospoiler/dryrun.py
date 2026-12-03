@@ -1,7 +1,4 @@
-"""Offline dry-run support for deploy.py / teardown.py.
-
-Every request still goes through botocore's real parameter validation against the
-current AWS service models; only the network call is replaced with a canned reply.
+"""Fake boto3 session for deploy.py --dry-run: requests are validated by botocore, responses are canned.
 """
 import boto3
 
@@ -70,7 +67,6 @@ def session(region="us-east-1"):
         CALLS.append((model.service_model.service_name, op))
         if op == "GetFunction":  # pretend functions do not exist yet
             from botocore.exceptions import ClientError
-            # deploy.py handles this as "create"
             raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "dry"}}, op)
         return _Http(), _fake(op, params.get("body") if isinstance(params.get("body"), dict) else _ARGS.get(op, {}), region)
 

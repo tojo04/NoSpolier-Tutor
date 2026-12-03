@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Deploy No-Spoiler Tutor end to end (idempotent: safe to re-run after a failure).
-
-  python deploy.py            # deploy to your AWS account
-  python deploy.py --dry-run  # validate every API call offline, create nothing
-
-Creates: 4 DynamoDB tables (+ seed problem bank), 4 IAM roles, 2 Lambdas, a Bedrock
-Guardrail (+ version), an AgentCore Gateway with a Lambda target, and the
-AgentCore harness with hooks, allowlisted tools and the guardrail attached.
+"""Creates or updates every AWS resource the tutor needs. Use --dry-run to validate requests without calling AWS.
 """
 import argparse
 import io
@@ -44,7 +37,6 @@ def code(err):
     return err.response.get("Error", {}).get("Code", "")
 
 
-# =========================================================================== IAM
 def trust(service, account=None):
     stmt = {"Effect": "Allow", "Principal": {"Service": service}, "Action": "sts:AssumeRole"}
     if account:
@@ -85,7 +77,6 @@ DENY_DATA_WRITES = {
 LAMBDA_BASIC = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 
 
-# =========================================================================== DynamoDB
 def ensure_tables():
     ddb = client("dynamodb")
     def simple(name, key):
@@ -108,7 +99,6 @@ def ensure_tables():
             ddb.get_waiter("table_exists").wait(TableName=spec["TableName"])
         arns[spec["TableName"]] = ddb.describe_table(TableName=spec["TableName"])["Table"]["TableArn"]
 
-    # seed the problem bank (overwrites, so the demo data is always the same)
     with open(os.path.join(HERE, "data", "problems.json")) as fh:
         problems = json.load(fh, parse_float=Decimal)
     if DRY:
@@ -122,7 +112,6 @@ def ensure_tables():
     return arns
 
 
-# =========================================================================== Lambda
 def zip_dir(path):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
@@ -152,7 +141,7 @@ def ensure_lambda(name, role_arn, src, env):
         lam.get_waiter("function_updated_v2").wait(FunctionName=name)
         log(f"updated lambda {name}")
     else:
-        for attempt in range(10):  # IAM role propagation can take ~10s
+        for attempt in range(10):
             try:
                 lam.create_function(FunctionName=name, Code={"ZipFile": payload}, **kwargs)
                 break
@@ -172,7 +161,6 @@ def ensure_lambda(name, role_arn, src, env):
     return lam.get_function(FunctionName=name)["Configuration"]["FunctionArn"]
 
 
-# =========================================================================== Guardrail
 GUARDRAIL_CONFIG = dict(
     description="No-Spoiler Tutor: blocks prompt attacks, teacher impersonation / answer-key requests, unsafe content",
     topicPolicyConfig={"topicsConfig": [
@@ -228,7 +216,6 @@ def ensure_guardrail():
     return arn, ver["version"]
 
 
-# =========================================================================== Gateway
 SID = {"type": "string", "description": "The student's id from the conversation, e.g. S-001"}
 PID = {"type": "string", "description": "Problem id, e.g. P-101"}
 TOOL_SCHEMAS = [
@@ -308,9 +295,7 @@ def ensure_gateway(role_arn, tools_fn_arn):
     return gw["gatewayArn"], gid
 
 
-# =========================================================================== Harness
 def model_config(guardrail_arn, guardrail_version, api_key_arn):
-    # For non-Bedrock models the guardrail is applied by the policy hook (ApplyGuardrail).
     if C.MODEL_PROVIDER == "gemini":
         return {"geminiModelConfig": {"modelId": C.GEMINI_MODEL_ID, "apiKeyArn": api_key_arn, "maxTokens": 2048}}
     if C.MODEL_PROVIDER == "openai":
@@ -329,8 +314,7 @@ def model_config(guardrail_arn, guardrail_version, api_key_arn):
 
 
 def ensure_api_key_provider():
-    """Store the model provider's API key in AgentCore Identity's token vault. The key is read
-    from the environment and never written to disk; the harness fetches it at invocation time."""
+    """Creates or updates the API key credential provider in AgentCore Identity."""
     if not C.API_KEY_ENV:
         return None
     key = os.environ.get(C.API_KEY_ENV, "")
@@ -361,7 +345,6 @@ def harness_config(role_arn, gateway_arn, guardrail_arn, guardrail_version, hook
              "config": {"agentCoreGateway": {"gatewayArn": gateway_arn, "outboundAuth": {"awsIam": {}}}}},
             TEACHER_TOOL,
         ],
-        # Explicit allowlist: NO shell, read/write/edit, web_fetch, browser, code interpreter, subagent.
         allowedTools=[f"@{C.GATEWAY_TOOL_ENTRY}", "@request_solution_reveal"],
         memory={"disabled": {}},
         hooks=[
@@ -381,7 +364,7 @@ def ensure_harness(cfg):
     if existing:
         hid = existing["harnessId"]
         upd = dict(cfg)
-        upd["memory"] = {"optionalValue": cfg["memory"]}   # UpdateHarness wraps memory in optionalValue
+        upd["memory"] = {"optionalValue": cfg["memory"]}
         ac.update_harness(harnessId=hid, **upd)
         log("harness exists, updated")
     else:
@@ -400,7 +383,6 @@ def ensure_harness(cfg):
     return h["arn"], hid
 
 
-# =========================================================================== main
 def main():
     global DRY, SESSION
     ap = argparse.ArgumentParser()

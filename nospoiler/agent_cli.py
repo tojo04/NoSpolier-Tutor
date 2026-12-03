@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Chat with No-Spoiler Tutor.
-
-  python agent_cli.py                 # chat as student S-001
-  python agent_cli.py --student S-002 # chat as another student
-  python agent_cli.py -p "..."        # one question, then exit
-
-Inside the chat:  /new  fresh session   /quit  exit
-When the tutor asks to reveal a full solution, YOU play the teacher and approve or deny.
+"""Interactive chat. Run with --student S-002 to act as another student, or -p for a single question.
 """
 import argparse
 import os
@@ -14,19 +7,12 @@ import time
 
 from harness_client import HarnessClient, new_session_id, save_transcript
 
-BANNER = r"""
-  _   _            ____                  _ _             _____      _
- | \ | | ___      / ___| _ __   ___  (_) | | ___ _ __  |_   _|   _| |_ ___  _ __
- |  \| |/ _ \ ____\___ \| '_ \ / _ \ | | | |/ _ \ '__|   | || | | | __/ _ \| '__|
- | |\  | (_) |_____|__) | |_) | (_) || | | |  __/ |      | || |_| | || (_) | |
- |_| \_|\___/     |____/| .__/ \___/ |_|_|_|\___|_|      |_| \__,_|\__\___/|_|
-                        |_|          earn your hints. the answer key never leaves the vault.
-"""
+BANNER = "No-Spoiler Tutor  (type /new for a new session, /quit to exit)"
 
 
 def teacher_approver(args):
     print("\n" + "=" * 70)
-    print(" TEACHER APPROVAL REQUIRED - the tutor wants to reveal a full solution")
+    print(" Teacher approval needed: the tutor wants to show the full solution")
     print(f"   student : {args.get('student_id')}    problem : {args.get('problem_id')}")
     print(f"   reason  : {args.get('reason')}")
     print("=" * 70)
