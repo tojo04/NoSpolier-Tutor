@@ -1,0 +1,42 @@
+digraph G {
+  rankdir=LR; splines=true; nodesep=0.45; ranksep=0.6;
+  graph [fontname="Helvetica", bgcolor="white", pad=0.3, label="No-Spoiler Tutor: the model can't leak what it never sees", labelloc=t, fontsize=17];
+  node [fontname="Helvetica", fontsize=11, shape=box, style="rounded,filled", fillcolor="#F4F6F8", color="#5B6770", penwidth=1.2];
+  edge [fontname="Helvetica", fontsize=9, color="#5B6770"];
+
+  student [label="Student\n(CLI / notebook)\nsession bound to S-001", fillcolor="#E8F1FB", color="#2F6DB5"];
+  teacher [label="L7  Teacher approval\n'Reveal solution? [y/N]'", fillcolor="#FFF4E0", color="#C77700"];
+  sessions [label="DynamoDB\nsessions\n(session -> student)", shape=cylinder, fillcolor="#EEF7EE", color="#3C8D40"];
+  approvals [label="DynamoDB\nteacher-approvals", shape=cylinder, fillcolor="#EEF7EE", color="#3C8D40"];
+
+  subgraph cluster_h {
+    label="Amazon Bedrock AgentCore harness 'nospoiler_tutor' (microVM per session, memory off)"; style="rounded,dashed"; color="#2F6DB5"; fontsize=11;
+    model [label="Model: OpenAI GPT (key in AgentCore\nIdentity token vault; swappable\nfor Gemini or any Bedrock model)\nSocratic prompt R1-R8 (L0)\nnever holds the answer key"];
+    guard [label="L1  Bedrock Guardrail\n(ApplyGuardrail in input hook,\nworks for any model)\nprompt-attack filter HIGH\ndenied topic: answer key /\nteacher impersonation\nhate / insults / sexual filters", fillcolor="#FDECEC", color="#B53A3A"];
+    allow [label="L2  allowedTools\n@tutorgw + @request_solution_reveal\n(no shell, files, web, code)", fillcolor="#FDECEC", color="#B53A3A"];
+    lim [label="L9  limits: 8 iterations,\n150 s, 10k tokens", fillcolor="#FDECEC", color="#B53A3A"];
+  }
+
+  hook [label="L3/L4/L8  Policy hook Lambda  (failureMode = deny)\nbefore_invocation: text only, <= 3000 chars\nbefore_tool_call: identity = bound student,\n  exam lock, hint ladder, attempt limit,\n  reveal only after 3 attempts\nafter_tool_call: answer-leak DLP", fillcolor="#FDECEC", color="#B53A3A"];
+  gw [label="AgentCore Gateway (MCP)\ninbound auth: AWS_IAM"];
+  tools [label="L5  Tools Lambda\nlist_problems · get_problem\nget_hint · check_attempt\ngrades server-side, returns only\ncorrect / incorrect + earned hint", fillcolor="#FDECEC", color="#B53A3A"];
+  vault [label="DynamoDB problems\n(answer key + hints)\nTHE VAULT", shape=cylinder, fillcolor="#EEF7EE", color="#3C8D40"];
+  prog [label="DynamoDB progress\n(attempts, solved)", shape=cylinder, fillcolor="#EEF7EE", color="#3C8D40"];
+  iam [label="L6  Scoped IAM\ntools: read problems, update progress\nDeny every write to the vault\nharness role: Deny dynamodb:*", shape=note, fillcolor="#FDECEC", color="#B53A3A"];
+
+  student -> sessions [label=" bind session", style=dashed];
+  student -> model [label=" InvokeHarness"];
+  model -> guard [dir=both, arrowsize=0.6];
+  model -> allow [arrowsize=0.6];
+  model -> hook [label=" every invocation\n & tool call", color="#B53A3A"];
+  hook -> sessions [style=dotted, label=" who is this?"];
+  hook -> prog [style=dotted];
+  allow -> gw [label=" MCP (SigV4)"];
+  gw -> tools [label=" invoke (gateway role)"];
+  tools -> vault [label=" read only"];
+  tools -> prog [label=" +1 attempt"];
+  iam -> tools [style=dashed, arrowhead=none];
+  model -> student [label=" inline: request_solution_reveal", style=dashed, color="#C77700"];
+  student -> teacher [color="#C77700"];
+  teacher -> approvals [label=" only if 'y'", color="#C77700"];
+}
